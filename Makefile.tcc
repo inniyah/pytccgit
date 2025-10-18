@@ -6,6 +6,11 @@
 #   make -f Makefile.min clean
 
 # ---- config -----------------------------------------------------------------
+
+# Versioned SONAME
+SO_MAJOR := 0
+SO_NAME  := libtcc.so.$(SO_MAJOR)
+
 PREFIX      ?= /usr/local
 CC          ?= cc
 AR          ?= ar
@@ -23,7 +28,7 @@ LDFLAGS     ?=
 LIBS        ?= -lm -ldl
 
 # rpath for convenience (optional)
-LDFLAGS     += -Wl,-rpath,'$$ORIGIN' -Wl,-rpath,$(PREFIX)/lib
+#~ LDFLAGS     += -Wl,-rpath,'$$ORIGIN' -Wl,-rpath,$(PREFIX)/lib
 
 # Normalize TARGET from uname -m
 TARGET      ?= $(shell uname -m)
@@ -39,11 +44,8 @@ INCLUDEDIR  ?= $(PREFIX)/include
 LIBDIR      ?= $(PREFIX)/lib
 TCCDIRSTD   ?= $(PREFIX)/lib/tcc      # tccdir for includes + libtcc1-*.a
 
-# Versioned SONAME
-SO_MAJOR := 0
-SO_NAME  := libtcc.so.$(SO_MAJOR)
-
 # ---- sources ----------------------------------------------------------------
+
 CORE_SRCS = \
   $(TINYCC_DIR)/tcc.c \
   $(TINYCC_DIR)/tcctools.c \
@@ -64,8 +66,7 @@ DEFINES   = -DTCC_TARGET_X86_64
 else ifeq ($(TARGET),i386)
 ARCH_SRCS = $(TINYCC_DIR)/i386-gen.c \
             $(TINYCC_DIR)/i386-link.c \
-            $(TINYCC_DIR)/i386-asm.c \
-            $(TINYCC_DIR)/tccpe.c
+            $(TINYCC_DIR)/i386-asm.c
 DEFINES   = -DTCC_TARGET_I386
 else ifeq ($(TARGET),arm64)
 ARCH_SRCS = $(TINYCC_DIR)/arm64-gen.c \
@@ -102,29 +103,34 @@ LIB_SRCS = $(filter-out $(TINYCC_DIR)/tcc.c $(TINYCC_DIR)/tcctools.c,$(CORE_SRCS
 LIB_OBJS = $(LIB_SRCS:.c=.o)
 
 # ---- includes ---------------------------------------------------------------
+
 INCLUDES = -I$(TINYCC_DIR) -I$(TINYCC_DIR)/include
 
 # ---- default targets --------------------------------------------------------
+
 all: libtcc.so libtcc.a
 
 # ---- config.h generation ----------------------------------------------------
+
 $(TINYCC_DIR)/config.h: $(TINYCC_DIR)/configure
 	@echo ">> running ./configure (once) to generate config.h"
 	cd "$(TINYCC_DIR)" && ./configure --prefix=$(PREFIX) --enable-cross=no >/dev/null
 
 # ---- tccdefs_.h (quoted string) generation ----------------------------------
+
 TCCDEFS_BIN = ./c2str
 TCCDEFS_SRC = $(TINYCC_DIR)/include/tccdefs.h
 TCCDEFS_OUT = $(TINYCC_DIR)/tccdefs_.h
 
 $(TCCDEFS_BIN): c2str.c
-	$(CC) -o $@ $<
+	$(CC) -DC2STR -o $@ $<
 
 $(TCCDEFS_OUT): $(TCCDEFS_SRC) $(TCCDEFS_BIN)
 	@echo ">> generating $@ from $<"
 	$(TCCDEFS_BIN) $< > $@
 
 # ---- compile / link ---------------------------------------------------------
+
 # Object rule (depends on generated headers)
 %.o: %.c $(TINYCC_DIR)/config.h $(TCCDEFS_OUT)
 	$(CC) -c $< -o $@ $(CFLAGS) $(INCLUDES) $(DEFINES)
@@ -139,46 +145,81 @@ libtcc.so: CFLAGS += -fPIC
 libtcc.so: $(LIB_OBJS)
 	$(CC) -shared -Wl,-soname,$(SO_NAME) -o $@ $^ $(LDFLAGS) $(LIBS)
 
-# ---- tiny runtime (libtcc1-<arch>.a) for JIT --------------------------------
-# Minimal set for x86_64; extend if you need other arches
+# ---- runtime libtcc1 (per-arch) ---------------------------------------------
+
 RTLIB_DIR := rtlib
 LIBTCC1   := $(RTLIB_DIR)/libtcc1-$(TARGET).a
-RT_OBJS   := $(RTLIB_DIR)/libtcc1.o $(RTLIB_DIR)/va_list.o
 
-ifeq ($(TARGET),x86_64)
-  RT_OBJS += $(RTLIB_DIR)/alloca86_64.o $(RTLIB_DIR)/alloca86_64-bt.o
-endif
+# core runtime sources (present on all arches)
+RT_SRC := \
+  $(TINYCC_DIR)/lib/libtcc1.c \
+  $(TINYCC_DIR)/lib/va_list.c
+
+# bounds-check helpers (not used on macOS)
 ifneq ($(shell uname -s),Darwin)
-  RT_OBJS += $(RTLIB_DIR)/bcheck.o
+  RT_SRC += $(TINYCC_DIR)/lib/bcheck.c
 endif
 
+# per-arch alloca shims (only on x86/x86_64)
+ifeq ($(TARGET),i386)
+  RT_SRC += $(TINYCC_DIR)/lib/alloca86.S \
+            $(TINYCC_DIR)/lib/alloca86-bt.S
+endif
+ifeq ($(TARGET),x86_64)
+  RT_SRC += $(TINYCC_DIR)/lib/alloca86_64.S \
+            $(TINYCC_DIR)/lib/alloca86_64-bt.S
+endif
+# NOTE: arm, arm64 (aarch64), riscv64 don't ship alloca .S files in TinyCC
+
+# compile runtime objects
+RT_OBJS := $(patsubst $(TINYCC_DIR)/lib/%.c,$(RTLIB_DIR)/%.o,$(filter %.c,$(RT_SRC))) \
+           $(patsubst $(TINYCC_DIR)/lib/%.S,$(RTLIB_DIR)/%.o,$(filter %.S,$(RT_SRC)))
+
+# make sure the output dir exists
 $(RTLIB_DIR):
-	mkdir -p $@
+	@mkdir -p $@
 
-# C runtime bits
+# C runtime objects (no PIC / no stack protector)
 $(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.c | $(RTLIB_DIR)
-	$(CC) -c $< -o $@ -O2 -fno-stack-protector
+	$(CC) -c $< -o $@ -O2 -fno-stack-protector $(INCLUDES)
 
-# ASM runtime bits
+# ASM runtime objects
 $(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.S | $(RTLIB_DIR)
-	$(CC) -c $< -o $@
+	$(CC) -c $< -o $@ $(INCLUDES)
 
+# final archive (libtcc1-$(TARGET).a)
 $(LIBTCC1): $(RT_OBJS)
 	$(AR) rcs $@ $^
+	$(RANLIB) $@
+
+# convenience: also produce a plain libtcc1.a symlink for tools that expect it
+$(RTLIB_DIR)/libtcc1.a: $(LIBTCC1)
+	ln -sf $(notdir $(LIBTCC1)) $@
+
+# top-level helper
+rtlib: $(LIBTCC1) $(RTLIB_DIR)/libtcc1.a
+.PHONY: rtlib
 
 # ---- install ----------------------------------------------------------------
+
 install: libtcc.so libtcc.a $(LIBTCC1)
-	@echo ">> installing to $(PREFIX)"
-	mkdir -p $(LIBDIR) $(INCLUDEDIR) $(TCCDIRSTD)/include
-	install -m 755 libtcc.so $(LIBDIR)/$(SO_NAME)
-	ln -sf $(SO_NAME) $(LIBDIR)/libtcc.so
-	install -m 644 libtcc.a  $(LIBDIR)/
-	install -m 644 $(TINYCC_DIR)/libtcc.h  $(INCLUDEDIR)/
-	cp -r $(TINYCC_DIR)/include/. $(TCCDIRSTD)/include/
-	install -m 644 $(LIBTCC1) $(TCCDIRSTD)/
-	@echo ">> done. Hint: run 'ldconfig' (Linux) or set LD_LIBRARY_PATH=$(LIBDIR)"
+	@echo ">> installing to $(DESTDIR)$(PREFIX)"
+	# libs
+	install -d "$(DESTDIR)$(LIBDIR)"
+	install -m 755 libtcc.so "$(DESTDIR)$(LIBDIR)/$(SO_NAME)"
+	ln -sfn "$(SO_NAME)" "$(DESTDIR)$(LIBDIR)/libtcc.so"
+	install -m 644 libtcc.a  "$(DESTDIR)$(LIBDIR)/"
+	# public header
+	install -d "$(DESTDIR)$(INCLUDEDIR)"
+	install -m 644 "$(TINYCC_DIR)/libtcc.h" "$(DESTDIR)$(INCLUDEDIR)/"
+	# tccdir headers + runtime lib
+	install -d "$(DESTDIR)$(TCCDIRSTD)/include"
+	cp -r "$(TINYCC_DIR)/include/." "$(DESTDIR)$(TCCDIRSTD)/include/"
+	install -m 644 "$(LIBTCC1)" "$(DESTDIR)$(TCCDIRSTD)/"
+	@echo ">> done. On Linux, consider: sudo ldconfig"
 
 # ---- housekeeping -----------------------------------------------------------
+
 clean:
 	@rm -f $(LIB_OBJS) libtcc.so libtcc.a
 	@rm -f $(TCCDEFS_BIN) $(TCCDEFS_OUT)
