@@ -4,7 +4,7 @@
 from libc.stdint          cimport uint64_t, uint32_t, uint16_t, uint8_t, uintptr_t
 from libc.stdint          cimport int64_t, int32_t, int16_t, int8_t, intptr_t
 from libc.stdlib          cimport calloc, malloc, free
-from libc.string          cimport memset, strcmp, memcpy, memcmp, memmove
+from libc.string          cimport memset, strcmp, memcpy, memcmp, memmove, strlen
 from libc.stdio           cimport printf
 
 from libcpp               cimport bool as cpp_bool
@@ -52,6 +52,9 @@ cdef extern from "libtcc.h":
     int  tcc_compile_string(TCCState *s, const char *buf)
     void *tcc_get_symbol(TCCState *s, const char *name)
 
+    ctypedef void TCCErrorFunc(void *opaque, const char *msg)
+    void tcc_set_error_func(TCCState *s, void *error_opaque, TCCErrorFunc *error_func)
+
 # ABI-agnostic relocate shim
 cdef extern from "tcc_compat.h":
     int tcc_relocate_compat(TCCState *s)
@@ -60,6 +63,23 @@ cdef extern from "tcc_compat.h":
 cdef int TCC_OUTPUT_MEMORY = 1
 
 ctypedef size_t (*build_fn_t)(uint32_t, uint8_t*, size_t) nogil
+
+# --- define the callback at module scope, NOT inside the class ---------------
+
+cdef class TccJIT   # Forward declare the cdef class so the callback can cast it
+
+cdef void _tcc_err_cb(void *opaque, const char *msg) noexcept nogil:
+    if msg == NULL:
+        return
+    with gil:  # libtcc may call us without the GIL; safely stash the message
+        try:
+            o = <TccJIT>opaque
+            if o is not None and o._msgs is not None:
+                b = PyBytes_FromStringAndSize(msg, strlen(msg))
+                # decode defensively; replace invalid utf-8 if any
+                o._msgs.append((<object>b).decode('utf-8', 'replace'))
+        except:
+            pass
 
 cdef class _CBuildFunc:
     cdef build_fn_t fn
@@ -96,6 +116,7 @@ cdef class TccJIT:
     cdef TCCState* S
     cdef build_fn_t fn
     cdef dict _registry
+    cdef list _msgs
 
     def __cinit__(self,
                   lib_path: str = "",
@@ -129,6 +150,35 @@ cdef class TccJIT:
         self.fn = NULL
         self._registry = {}
 
+        self._msgs = []
+        tcc_set_error_func(self.S, <void*>self, _tcc_err_cb)  # After initializing self._msgs = []
+
+    def __dealloc__(self):
+        if self.S != NULL:
+            tcc_delete(self.S)
+            self.S = NULL
+
+    def close(self):
+        if self.S != NULL:
+            tcc_delete(self.S)
+            self.S = NULL
+
+    # cython: wraparound=True
+    cdef void _raise_last(self, what) except *:
+        # declare cdef vars at top
+        cdef object last = None
+        cdef Py_ssize_t n = 0
+
+        if self._msgs is not None:
+            n = len(self._msgs)
+            if n > 0:
+                last = self._msgs[n - 1]   # avoid negative index
+
+        if last is not None:
+            raise RuntimeError(f"{what}: {last}")
+        else:
+            raise RuntimeError(what)
+
     def __contains__(self, name):
         cdef void* p = tcc_get_symbol(self.S, (<str>name).encode())
         return p != NULL
@@ -152,6 +202,10 @@ cdef class TccJIT:
         cdef _CBuildFunc cb = _CBuildFunc.from_ptr(p)
         self._registry[name] = cb
         return cb
+
+    def get(self, name: str, default=None):
+        try: return self[name]
+        except KeyError: return default
 
     def add_sysinclude_path(self, path: str):
         if tcc_add_sysinclude_path(self.S, path.encode()) != 0:
@@ -185,12 +239,14 @@ cdef class TccJIT:
 
     def compile_string(self, src: bytes | str):
         cdef bytes b = src if isinstance(src, (bytes, bytearray)) else (<str>src).encode()
+        self._msgs.clear()
         if tcc_compile_string(self.S, b) != 0:
-            raise RuntimeError("tcc_compile_string failed")
+            self._raise_last("tcc_compile_string failed")
 
     def relocate(self):
+        self._msgs.clear()
         if tcc_relocate_compat(self.S) != 0:
-            raise RuntimeError("tcc_relocate failed")
+            self._raise_last("tcc_relocate failed")
 
     def bind(self, symbol: str = "build"):
         cdef void* p = tcc_get_symbol(self.S, symbol.encode())
@@ -212,7 +268,11 @@ cdef class TccJIT:
             ret = fn(<uint32_t>can_id, data, n)
         return <int>ret
 
-    def __dealloc__(self):
-        if self.S != NULL:
-            tcc_delete(self.S)
-            self.S = NULL
+    def address(self, name: str) -> int:
+        cdef void* p = tcc_get_symbol(self.S, name.encode())
+        if p == NULL:
+            raise KeyError(f"symbol {name!r} not found — did you call relocate()?")
+        return <uintptr_t>p
+
+    def has(self, name: str) -> bool:
+        return tcc_get_symbol(self.S, name.encode()) != NULL
