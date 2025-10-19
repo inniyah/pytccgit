@@ -109,6 +109,13 @@ cdef class _CBuildFunc:
             ret = f(<uint32_t>can_id, data, n)
         return <int>ret
 
+# Notes:
+#   - Treat each TccJIT instance as confined to one thread during compile/relocate.
+#   - The build_in_place call is nogil, so calling the same JITed function from multiple
+#         Python threads is fine if the function itself is thread-safe and doesn’t
+#         mutate shared state in libtcc.
+#   - Callbacks into Python will reacquire the GIL, so they’re serialized by Python (that’s expected).
+
 cdef class TccJIT:
     """
     Minimal, fast libtcc wrapper:
@@ -166,10 +173,17 @@ cdef class TccJIT:
             tcc_delete(self.S)
             self.S = NULL
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
     def close(self):
         if self.S != NULL:
             tcc_delete(self.S)
             self.S = NULL
+        self._keepalive.clear()
 
     # cython: wraparound=True
     cdef void _raise_last(self, what) except *:
@@ -245,11 +259,19 @@ cdef class TccJIT:
     def undef(self, sym: str):
         tcc_undefine_symbol(self.S, sym.encode())
 
+    def options(self, *opts):
+        for o in opts:
+            tcc_set_options(self.S, (<str>o).encode())
+
     def compile_string(self, src: bytes | str):
         cdef bytes b = src if isinstance(src, (bytes, bytearray)) else (<str>src).encode()
         self._msgs.clear()
         if tcc_compile_string(self.S, b) != 0:
             self._raise_last("tcc_compile_string failed")
+
+    def compile_file(self, path: str):
+        with open(path, "rb") as f:
+            self.compile_string(f.read())
 
     def relocate(self):
         self._msgs.clear()
@@ -287,6 +309,14 @@ cdef class TccJIT:
     def has(self, name: str) -> bool:
         return tcc_get_symbol(self.S, name.encode()) != NULL
 
+    # Diagnostics helpers
+
+    def last_error(self) -> str|None:
+        return self._msgs[-1] if self._msgs else None
+
+    def require(self, cond: bool, msg: str = "requirement failed"):
+        if not cond: self._raise_last(msg)
+
     # Structs, function pointers, callbacks, and safer conversions
 
     def as_function(self, name: str, restype, argtypes):
@@ -299,6 +329,10 @@ cdef class TccJIT:
         FUNCTYPE = ctypes.CFUNCTYPE(restype, *argtypes)
         return FUNCTYPE(addr)
 
+    # Convenience: func() shorthand over as_function
+    def func(self, name: str, restype, *argtypes):
+        return self.as_function(name, restype, list(argtypes))
+
     def add_callback(self, name: str, restype, argtypes, pyfunc):
         """
         Expose a Python callable as a C function symbol so your JITed C code can call it.
@@ -310,6 +344,21 @@ cdef class TccJIT:
         self.add_symbol(name, ctypes.cast(c_cb, ctypes.c_void_p).value)
         self._keepalive[name] = c_cb
         return c_cb
+
+    # Safer callback trampoline (propagate Python errors as -1)
+    def add_callback_safe(self, name, restype, argtypes, pyfunc, errval=-1):
+        CB = ctypes.CFUNCTYPE(restype, *argtypes)
+        def wrapper(*args):
+            try:
+                return pyfunc(*args)
+            except Exception as e:
+                # stash the message so _raise_last can show it, if you like:
+                self._msgs.append(f"callback {name} error: {e!r}")
+                return restype(errval)
+        cb = CB(wrapper)
+        self.add_symbol(name, ctypes.cast(cb, ctypes.c_void_p).value)
+        self._keepalive[name] = cb
+        return cb
 
     def view_from_address(self, addr: int, nbytes: int) -> memoryview:
         """
@@ -344,5 +393,24 @@ cdef class TccJIT:
 
     def keepalive(self, name: str, obj):
         """Store any object to keep it alive as long as the JIT instance lives."""
+        self._keepalive[name] = obj
+        return obj
+
+    # Zero-copy buffer helpers (explicit length + type)
+
+    def u8_buffer(self, obj) -> tuple[int,int]:
+        mv = memoryview(obj)
+        if not mv.contiguous or mv.readonly:
+            raise ValueError("need contiguous, writable buffer")
+        addr = ctypes.addressof(ctypes.c_ubyte.from_buffer(mv))
+        return addr, mv.nbytes
+
+    def as_u8_ptr(self, obj):
+        addr, _ = self.u8_buffer(obj)
+        return ctypes.cast(addr, ctypes.POINTER(ctypes.c_uint8))
+
+    # Keepalive slots by symbol (avoid accidental GC)
+
+    def keep(self, name: str, obj):
         self._keepalive[name] = obj
         return obj
