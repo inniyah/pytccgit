@@ -70,7 +70,7 @@ def py_cb(v_ptr):
 # Option 1: pass callback directly as argument (preferred)
 process = jit.as_function("process", c.c_int, [c.POINTER(View), CB])
 cb = CB(py_cb)                       # keep a reference!
-jit.keepalive("py_cb", cb)
+jit.keep("py_cb", cb)
 
 # Prepare a Python-managed buffer for data:
 buf = bytearray(b"\x11\x22\x33\x44\x55\x66\x77\x88")
