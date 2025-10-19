@@ -64,6 +64,10 @@ cdef int TCC_OUTPUT_MEMORY = 1
 
 ctypedef size_t (*build_fn_t)(uint32_t, uint8_t*, size_t) nogil
 
+# --- Python imports ----------------------------------------------------------
+
+import ctypes
+
 # --- define the callback at module scope, NOT inside the class ---------------
 
 cdef class TccJIT   # Forward declare the cdef class so the callback can cast it
@@ -117,6 +121,7 @@ cdef class TccJIT:
     cdef build_fn_t fn
     cdef dict _registry
     cdef list _msgs
+    cdef dict _keepalive
 
     def __cinit__(self,
                   lib_path: str = "",
@@ -152,6 +157,9 @@ cdef class TccJIT:
 
         self._msgs = []
         tcc_set_error_func(self.S, <void*>self, _tcc_err_cb)  # After initializing self._msgs = []
+
+        # Keep callback objects alive
+        self._keepalive = {}   # name -> ctypes object (CFUNCTYPE instance, buffers, etc.)
 
     def __dealloc__(self):
         if self.S != NULL:
@@ -268,6 +276,8 @@ cdef class TccJIT:
             ret = fn(<uint32_t>can_id, data, n)
         return <int>ret
 
+    # Introspect & interop helpers
+
     def address(self, name: str) -> int:
         cdef void* p = tcc_get_symbol(self.S, name.encode())
         if p == NULL:
@@ -276,3 +286,63 @@ cdef class TccJIT:
 
     def has(self, name: str) -> bool:
         return tcc_get_symbol(self.S, name.encode()) != NULL
+
+    # Structs, function pointers, callbacks, and safer conversions
+
+    def as_function(self, name: str, restype, argtypes):
+        """
+        Wrap a compiled C function as a ctypes callable:
+          fn = jit.as_function("foo", ctypes.c_int, [ctypes.c_int, ctypes.c_double])
+          fn(1, 2.5)
+        """
+        addr = self.addr(name)
+        FUNCTYPE = ctypes.CFUNCTYPE(restype, *argtypes)
+        return FUNCTYPE(addr)
+
+    def add_callback(self, name: str, restype, argtypes, pyfunc):
+        """
+        Expose a Python callable as a C function symbol so your JITed C code can call it.
+          cb = jit.add_callback("on_frame", ctypes.c_int, [ctypes.c_void_p], pyfunc)
+        Returns the CFUNCTYPE instance (keepalive is handled internally).
+        """
+        CB = ctypes.CFUNCTYPE(restype, *argtypes)
+        c_cb = CB(pyfunc)
+        self.add_symbol(name, ctypes.cast(c_cb, ctypes.c_void_p).value)
+        self._keepalive[name] = c_cb
+        return c_cb
+
+    def view_from_address(self, addr: int, nbytes: int) -> memoryview:
+        """
+        Create a writable memoryview over a raw C pointer (use with caution).
+        Backed by a ctypes array; kept alive in _keepalive so it won’t be GC’d.
+        """
+        BUF = (ctypes.c_ubyte * nbytes)
+        arr = BUF.from_address(addr)
+        # Keep a reference so `arr` stays alive
+        key = f"_buf_{addr:x}_{nbytes}"
+        self._keepalive[key] = arr
+        return memoryview(arr)
+
+    def ptr(self, obj) -> int:
+        """
+        Get a raw pointer (uintptr_t) to a ctypes object / numpy array / buffer.
+        """
+        # ctypes object
+        if hasattr(obj, "value") and isinstance(obj, ctypes.c_void_p):
+            return int(obj.value or 0)
+        if hasattr(obj, "ctypes") and hasattr(obj.ctypes, "data"):  # numpy-like
+            return int(obj.ctypes.data)
+        try:
+            mv = memoryview(obj)
+            if not mv.contiguous:
+                raise ValueError("buffer must be contiguous")
+            # Use Python-managed buffer (avoid freeing issues)
+            return ctypes.addressof(ctypes.c_char.from_buffer(mv))
+        except TypeError:
+            pass
+        raise TypeError("unsupported object for ptr(): need ctypes, numpy, or buffer-compatible")
+
+    def keepalive(self, name: str, obj):
+        """Store any object to keep it alive as long as the JIT instance lives."""
+        self._keepalive[name] = obj
+        return obj
