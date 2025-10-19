@@ -7,10 +7,6 @@
 
 # ---- config -----------------------------------------------------------------
 
-# Versioned SONAME
-SO_MAJOR := 0
-SO_NAME  := libtcc.so.$(SO_MAJOR)
-
 PREFIX      ?= /usr/local
 CC          ?= cc
 AR          ?= ar
@@ -26,6 +22,20 @@ CPPFLAGS    ?=
 CFLAGS      ?= $(CSTD) $(OPTFLAGS) $(WARNFLAGS) $(PICFLAGS) $(CPPFLAGS)
 LDFLAGS     ?=
 LIBS        ?= -lm -ldl
+
+# Pick shared lib name/flags per OS
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+  SO_MAJOR ?= 0
+  SO_NAME  ?= libtcc.$(SO_MAJOR).dylib
+  SO_FILE  ?= libtcc.dylib
+  SO_LDFLAGS = -dynamiclib -Wl,-install_name,@rpath/$(SO_FILE) -Wl,-compatibility_version,$(SO_MAJOR).0 -Wl,-current_version,$(SO_MAJOR).0
+else
+  SO_MAJOR ?= 0
+  SO_NAME  ?= libtcc.so.$(SO_MAJOR)
+  SO_FILE  ?= libtcc.so
+  SO_LDFLAGS = -shared -Wl,-soname,$(SO_NAME)
+endif
 
 # rpath for convenience (optional)
 #~ LDFLAGS     += -Wl,-rpath,'$$ORIGIN' -Wl,-rpath,$(PREFIX)/lib
@@ -108,7 +118,7 @@ INCLUDES = -I$(TINYCC_DIR) -I$(TINYCC_DIR)/include
 
 # ---- default targets --------------------------------------------------------
 
-all: libtcc.so libtcc.a
+all: $(SO_FILE) libtcc.a runtime
 
 # ---- config.h generation ----------------------------------------------------
 
@@ -141,9 +151,9 @@ libtcc.a: $(LIB_OBJS)
 	$(RANLIB) $@
 
 # Shared lib (versioned SONAME)
-libtcc.so: CFLAGS += -fPIC
-libtcc.so: $(LIB_OBJS)
-	$(CC) -shared -Wl,-soname,$(SO_NAME) -o $@ $^ $(LDFLAGS) $(LIBS)
+$(SO_FILE): CFLAGS += -fPIC
+$(SO_FILE): $(LIB_OBJS)
+	$(CC) $(SO_LDFLAGS) -o $@ $^ $(LDFLAGS) $(LIBS)
 
 # ---- runtime libtcc1 (per-arch) ---------------------------------------------
 
@@ -160,54 +170,52 @@ ifneq ($(shell uname -s),Darwin)
   RT_SRC += $(TINYCC_DIR)/lib/bcheck.c
 endif
 
-# per-arch alloca shims (only on x86/x86_64)
+# alloca shims:
+# upstream sometimes ships arch-suffixed files; your tree has generic ones.
+# include them for x86/x86_64 if they exist.
 ifeq ($(TARGET),i386)
-  RT_SRC += $(TINYCC_DIR)/lib/alloca86.S \
-            $(TINYCC_DIR)/lib/alloca86-bt.S
+  RT_SRC += $(wildcard $(TINYCC_DIR)/lib/alloca*.S)
 endif
 ifeq ($(TARGET),x86_64)
-  RT_SRC += $(TINYCC_DIR)/lib/alloca86_64.S \
-            $(TINYCC_DIR)/lib/alloca86_64-bt.S
+  RT_SRC += $(wildcard $(TINYCC_DIR)/lib/alloca*.S)
 endif
-# NOTE: arm, arm64 (aarch64), riscv64 don't ship alloca .S files in TinyCC
+# (arm/arm64/riscv64 typically don't need alloca .S)
 
 # compile runtime objects
 RT_OBJS := $(patsubst $(TINYCC_DIR)/lib/%.c,$(RTLIB_DIR)/%.o,$(filter %.c,$(RT_SRC))) \
            $(patsubst $(TINYCC_DIR)/lib/%.S,$(RTLIB_DIR)/%.o,$(filter %.S,$(RT_SRC)))
 
-# make sure the output dir exists
-$(RTLIB_DIR):
-	@mkdir -p $@
-
 # C runtime objects (no PIC / no stack protector)
-$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.c | $(RTLIB_DIR)
+$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.c
+	@mkdir -p $(RTLIB_DIR)
 	$(CC) -c $< -o $@ -O2 -fno-stack-protector $(INCLUDES)
 
 # ASM runtime objects
-$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.S | $(RTLIB_DIR)
+$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.S
+	@mkdir -p $(RTLIB_DIR)
 	$(CC) -c $< -o $@ $(INCLUDES)
 
-# final archive (libtcc1-$(TARGET).a)
+# final archive
 $(LIBTCC1): $(RT_OBJS)
 	$(AR) rcs $@ $^
 	$(RANLIB) $@
 
-# convenience: also produce a plain libtcc1.a symlink for tools that expect it
+# convenience symlink
 $(RTLIB_DIR)/libtcc1.a: $(LIBTCC1)
 	ln -sf $(notdir $(LIBTCC1)) $@
 
-# top-level helper
-rtlib: $(LIBTCC1) $(RTLIB_DIR)/libtcc1.a
-.PHONY: rtlib
+.PHONY: runtime
+runtime: $(LIBTCC1) $(RTLIB_DIR)/libtcc1.a
 
 # ---- install ----------------------------------------------------------------
 
-install: libtcc.so libtcc.a $(LIBTCC1)
+# Linux install
+install: $(SO_FILE) libtcc.a rtlib
 	@echo ">> installing to $(DESTDIR)$(PREFIX)"
 	# libs
 	install -d "$(DESTDIR)$(LIBDIR)"
-	install -m 755 libtcc.so "$(DESTDIR)$(LIBDIR)/$(SO_NAME)"
-	ln -sfn "$(SO_NAME)" "$(DESTDIR)$(LIBDIR)/libtcc.so"
+	install -m 755 $(SO_FILE) "$(DESTDIR)$(LIBDIR)/$(SO_NAME)"
+	ln -sfn "$(SO_NAME)" "$(DESTDIR)$(LIBDIR)/$(SO_FILE)"
 	install -m 644 libtcc.a  "$(DESTDIR)$(LIBDIR)/"
 	# public header
 	install -d "$(DESTDIR)$(INCLUDEDIR)"
@@ -216,12 +224,13 @@ install: libtcc.so libtcc.a $(LIBTCC1)
 	install -d "$(DESTDIR)$(TCCDIRSTD)/include"
 	cp -r "$(TINYCC_DIR)/include/." "$(DESTDIR)$(TCCDIRSTD)/include/"
 	install -m 644 "$(LIBTCC1)" "$(DESTDIR)$(TCCDIRSTD)/"
+	ln -sfn "$(notdir $(LIBTCC1))" "$(DESTDIR)$(TCCDIRSTD)/libtcc1.a"
 	@echo ">> done. On Linux, consider: sudo ldconfig"
 
 # ---- housekeeping -----------------------------------------------------------
 
 clean:
-	@rm -f $(LIB_OBJS) libtcc.so libtcc.a
+	@rm -f $(LIB_OBJS) $(SO_FILE) libtcc.a
 	@rm -f $(TCCDEFS_BIN) $(TCCDEFS_OUT)
 	@rm -rf $(RTLIB_DIR)
 	@rm -f *~ */*~

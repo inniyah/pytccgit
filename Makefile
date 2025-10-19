@@ -93,14 +93,15 @@ LIBS= \
 
 PYX_NAMES= $(subst .pyx,,$(foreach F,$(shell find src -name *.pyx),$(lastword $(subst /, ,$F))))
 
-PYX_SRCS= $(PYX_NAMES:%=src/%.pyx)
-PYX_CPPS= $(subst .pyx,.cpp,$(PYX_SRCS))
-PYX_OBJS= $(subst .pyx,.o,$(PYX_SRCS))
+#~ PYX_SRCS= $(PYX_NAMES:%=src/%.pyx)
+#~ PYX_CPPS= $(subst .pyx,.cpp,$(PYX_SRCS))
+#~ PYX_OBJS= $(subst .pyx,.o,$(PYX_SRCS))
 
 all: libs \
 	tccjit$(PYMOD_SUFFIX)
 
 libs: \
+	libtcc.a \
 	test.$(ARCH_NAME).so
 
 TEST_OBJS= \
@@ -108,7 +109,7 @@ TEST_OBJS= \
 test.$(ARCH_NAME).so: $(TEST_OBJS)
 	$(LD) -shared $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
 
-tccjit$(PYMOD_SUFFIX): 
+tccjit$(PYMOD_SUFFIX): tccjit.o libtcc.a
 
 %.bin:
 	$(LD) $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
@@ -135,17 +136,22 @@ lib%.so:
 	$(CYTHON) $(CYFLAGS) $(CYINCS) -o $*.cpp $<
 
 
+libtcc.a:
+	make -f Makefile.tcc libtcc.a runtime
+
+
 info:
 	@echo PYX_NAMES: $(PYX_NAMES)
 	@echo PYX_SRCS:  $(PYX_SRCS)
 	@echo PYX_OBJS:  $(PYX_OBJS)
 
 clean:
-	$(RM) $(PYX_OBJS) $(TEST_OBJS)
-	$(RM) $(subst .pyx,.cpp,$(PYX_SRCS))
-	$(RM) $(subst .pyx,_api.cpp,$(PYX_SRCS))
-	$(RM) $(subst .pyx,.h,$(PYX_SRCS))
-	$(RM) $(subst .pyx,_api.h,$(PYX_SRCS))
+	make -f Makefile.tcc $@
+	@#~ $(RM) $(subst .pyx,.cpp,$(PYX_SRCS))
+	@#~ $(RM) $(subst .pyx,_api.cpp,$(PYX_SRCS))
+	@#~ $(RM) $(subst .pyx,.h,$(PYX_SRCS))
+	@#~ $(RM) $(subst .pyx,_api.h,$(PYX_SRCS))
+	@$(RM) $(PYX_OBJS) $(TEST_OBJS)
 	@find . -name '*.o' -exec $(RM) {} +
 	@find . -name '*.a' -exec $(RM) {} +
 	@find . -maxdepth 0 -name '*.so' -exec $(RM) {} +
