@@ -67,6 +67,7 @@ ctypedef size_t (*build_fn_t)(uint32_t, uint8_t*, size_t) nogil
 # --- Python imports ----------------------------------------------------------
 
 import ctypes
+import logging
 
 # --- define the callback at module scope, NOT inside the class ---------------
 
@@ -108,6 +109,29 @@ cdef class _CBuildFunc:
         with nogil:
             ret = f(<uint32_t>can_id, data, n)
         return <int>ret
+
+# --- Python logging bridge ----------------------------------------------------
+
+cdef object _py_logger = None  # optional user-supplied logger, else default
+
+cdef inline void _emit_log(int level, const char* msg) noexcept nogil:
+    """
+    Map C -> Python logging; safe from C (noexcept, catches all).
+    Levels use stdlib logging levels: DEBUG=10, INFO=20, WARNING=30, ERROR=40.
+    """
+    with gil:
+        try:
+            logger = _py_logger if _py_logger is not None else logging.getLogger("tccjit.c")
+            # Decode safely; don't crash on bad utf-8
+            py_msg = (<bytes>msg).decode('utf-8', 'replace')
+            logger.log(level, py_msg)
+        except Exception:
+            pass  # never raise into C
+
+cdef void _log_error   (const char* msg) noexcept nogil: _emit_log(40, msg)  # logging.ERROR
+cdef void _log_warning (const char* msg) noexcept nogil: _emit_log(30, msg)  # logging.WARNING
+cdef void _log_info    (const char* msg) noexcept nogil: _emit_log(20, msg)  # logging.INFO
+cdef void _log_debug   (const char* msg) noexcept nogil: _emit_log(10, msg)  # logging.DEBUG
 
 # Notes:
 #   - Treat each TccJIT instance as confined to one thread during compile/relocate.
@@ -414,3 +438,20 @@ cdef class TccJIT:
     def keep(self, name: str, obj):
         self._keepalive[name] = obj
         return obj
+
+    def enable_logging(self, logger=None):
+        """
+        Make C-callable logging functions available to compiled code:
+            extern void log_error  (const char*);
+            extern void log_warning(const char*);
+            extern void log_info   (const char*);
+            extern void log_debug  (const char*);
+        Optionally route them to a specific Python logger.
+        """
+        global _py_logger
+        _py_logger = logger  # may be None -> use logging.getLogger("tccjit.c")
+
+        if tcc_add_symbol(self.S, b"log_error",   <void*>_log_error)   != 0: raise RuntimeError("tcc_add_symbol(log_error) failed")
+        if tcc_add_symbol(self.S, b"log_warning", <void*>_log_warning) != 0: raise RuntimeError("tcc_add_symbol(log_warning) failed")
+        if tcc_add_symbol(self.S, b"log_info",    <void*>_log_info)    != 0: raise RuntimeError("tcc_add_symbol(log_info) failed")
+        if tcc_add_symbol(self.S, b"log_debug",   <void*>_log_debug)   != 0: raise RuntimeError("tcc_add_symbol(log_debug) failed")
