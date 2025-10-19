@@ -61,6 +61,30 @@ cdef int TCC_OUTPUT_MEMORY = 1
 
 ctypedef size_t (*build_fn_t)(uint32_t, uint8_t*, size_t) nogil
 
+cdef class _CBuildFunc:
+    cdef build_fn_t fn
+
+    def __cinit__(self):
+        self.fn = NULL
+
+    @staticmethod
+    cdef _CBuildFunc from_ptr(void* p):
+        cdef _CBuildFunc o = _CBuildFunc.__new__(_CBuildFunc)
+        o.fn = <build_fn_t>p
+        return o
+
+    def __call__(self, unsigned int can_id, buf):
+        cdef unsigned char[:] mv = buf
+        cdef size_t n = mv.shape[0]
+        cdef unsigned char* data = NULL
+        if n:
+            data = &mv[0]
+        cdef build_fn_t f = self.fn
+        cdef size_t ret
+        with nogil:
+            ret = f(<uint32_t>can_id, data, n)
+        return <int>ret
+
 cdef class TccJIT:
     """
     Minimal, fast libtcc wrapper:
@@ -71,6 +95,7 @@ cdef class TccJIT:
     """
     cdef TCCState* S
     cdef build_fn_t fn
+    cdef dict _registry
 
     def __cinit__(self,
                   lib_path: str = "",
@@ -102,6 +127,31 @@ cdef class TccJIT:
         tcc_add_symbol(self.S, b"memcmp",  <void*>memcmp)
 
         self.fn = NULL
+        self._registry = {}
+
+    def __contains__(self, name):
+        cdef void* p = tcc_get_symbol(self.S, (<str>name).encode())
+        return p != NULL
+
+    def addr(self, name: str) -> int:
+        """Return raw address of a compiled symbol."""
+        cdef void* p = tcc_get_symbol(self.S, name.encode())
+        if p == NULL:
+            raise KeyError(f"symbol {name!r} not found — did you call relocate()?") 
+        return <uintptr_t>p
+
+    def __getitem__(self, name: str):
+        cdef object cached = self._registry.get(name, None)
+        if cached is not None:
+            return cached
+
+        cdef void* p = tcc_get_symbol(self.S, name.encode())
+        if p == NULL:
+            raise KeyError(f"symbol {name!r} not found — did you call relocate()?")
+
+        cdef _CBuildFunc cb = _CBuildFunc.from_ptr(p)
+        self._registry[name] = cb
+        return cb
 
     def add_sysinclude_path(self, path: str):
         if tcc_add_sysinclude_path(self.S, path.encode()) != 0:
