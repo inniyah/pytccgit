@@ -45,7 +45,7 @@ TCC_SRCS := $(wildcard tinycc/*.c tinycc/*.h tinycc/include/*.h tinycc/lib/*.c t
 all: $(MODULE) runtime
 
 $(MODULE): tccjit.o $(LIBTCC)
-	$(CC) -shared $(LDFLAGS) -o $@ $^ $(LIBS) $(PY_LIBS)
+	$(CC) -shared $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LIBS) $(PY_LIBS)
 
 tccjit.o: tccjit.c tcc_compat.h tinycc/libtcc.h
 	$(CC) $(CSTD) $(OPTS) $(WARN) $(HARDEN) $(DEFS) $(INCS) $(PY_CFLAGS) $(CFLAGS) -c -o $@ $<

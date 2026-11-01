@@ -146,6 +146,16 @@ Variables útiles:
 | `PYTHON` | `make PYTHON=python3.13` | Intérprete para el que se compila. |
 | `CYTHON` | `make CYTHON=cython` | Ejecutable de Cython. |
 
+Para ejecutar un build con sanitizers hay que precargar su runtime en Python, por ejemplo:
+
+```bash
+make clean && make OPTS="-O1 -g" CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+ASAN_OPTIONS=detect_leaks=0 LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so)" \
+    python3 -m pytest -q
+```
+
+(`detect_leaks=0` porque el propio intérprete de Python no libera toda su memoria al salir.)
+
 Para limpiar:
 
 ```bash

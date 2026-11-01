@@ -146,6 +146,16 @@ Useful variables:
 | `PYTHON` | `make PYTHON=python3.13` | Interpreter to build for. |
 | `CYTHON` | `make CYTHON=cython` | Cython executable. |
 
+Running a sanitizer build requires preloading the runtime into Python, for example:
+
+```bash
+make clean && make OPTS="-O1 -g" CFLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+ASAN_OPTIONS=detect_leaks=0 LD_PRELOAD="$(gcc -print-file-name=libasan.so) $(gcc -print-file-name=libubsan.so)" \
+    python3 -m pytest -q
+```
+
+(`detect_leaks=0` because the Python interpreter itself does not free everything at exit.)
+
 To clean up:
 
 ```bash

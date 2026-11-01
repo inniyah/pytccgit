@@ -16,7 +16,8 @@ CSTD        ?= -std=c11
 TINYCC_DIR  ?= tinycc
 
 OPTFLAGS    ?= -O2 -g
-WARNFLAGS   ?= -Wall -Wextra -Wno-unused-parameter
+# Upstream TinyCC is not -Wextra clean; silence the noisy, harmless categories.
+WARNFLAGS   ?= -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-implicit-fallthrough
 PICFLAGS    ?= -fPIC
 CPPFLAGS    ?=
 CFLAGS      ?= $(OPTFLAGS) $(WARNFLAGS)
