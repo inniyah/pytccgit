@@ -24,7 +24,7 @@ def compiled(src, *opts):
     return j
 
 
-# ---- camino rápido ----------------------------------------------------------
+# ---- fast path ----------------------------------------------------------------
 
 def test_fast_build_fills_buffer(jit):
     jit.compile_string(FILL_FF)
@@ -34,7 +34,7 @@ def test_fast_build_fills_buffer(jit):
     for _ in range(3):
         assert build(0x123, p) == 8
         assert p == b"\xff" * 8
-    assert jit.fast_build("build") is build  # cacheado
+    assert jit.fast_build("build") is build  # cached
 
 
 def test_fast_build_empty_and_readonly_buffers(jit):
@@ -56,7 +56,7 @@ def test_fast_build_returns_full_size_t(jit):
     assert jit.fast_build()(0, bytearray(1)) == 1 << 40
 
 
-# ---- símbolos -----------------------------------------------------------------
+# ---- symbols ------------------------------------------------------------------
 
 def test_symbol_lookup(jit):
     jit.compile_string(FILL_FF)
@@ -76,7 +76,7 @@ def test_lookup_before_relocate_raises(jit):
         jit.addr("build")
 
 
-# ---- interop ctypes -------------------------------------------------------------
+# ---- ctypes interop -------------------------------------------------------------
 
 class Frame(c.Structure):
     _fields_ = [("id", c.c_uint32), ("data", c.c_uint8 * 8), ("len", c.c_size_t)]
@@ -150,15 +150,15 @@ def test_u8_buffer_pins_bytearray():
     buf = bytearray(4)
     arr = make_jit().u8_buffer(buf)
     with pytest.raises(BufferError):
-        buf.extend(b"xx")  # no se puede redimensionar mientras está anclado
+        buf.extend(b"xx")  # cannot resize while pinned
     del arr
     buf.extend(b"xx")
 
 
-# ---- runtime libtcc1 ------------------------------------------------------------
+# ---- libtcc1 runtime ------------------------------------------------------------
 
 def test_runtime_helpers_are_linked(jit):
-    # En x86_64 esta conversión necesita __fixunsxfdi de libtcc1.
+    # On x86_64 this conversion needs __fixunsxfdi from libtcc1.
     jit.compile_string(b"unsigned long long f(long double x) { return x; }")
     jit.relocate()
     assert jit.func("f", c.c_ulonglong, c.c_longdouble)(1e18) == 10**18
@@ -182,7 +182,7 @@ def test_logging_bridge(caplog):
         ("ERROR", "E"), ("WARNING", "W"), ("INFO", "I"), ("DEBUG", "D")]
 
 
-# ---- diagnósticos y ciclo de vida (antes provocaban segfault o exit) -------------
+# ---- diagnostics and lifecycle (these used to segfault or exit) -----------------
 
 def test_compile_error_reports_all_messages(jit):
     with pytest.raises(RuntimeError) as ei:

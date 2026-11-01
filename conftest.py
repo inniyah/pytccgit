@@ -1,4 +1,4 @@
-"""Fixtures comunes para los tests de tccjit (ejecutables desde cualquier cwd)."""
+"""Shared fixtures for the tccjit tests (runnable from any working directory)."""
 import platform
 import sys
 from pathlib import Path
@@ -22,7 +22,7 @@ _MULTIARCH = {
 
 
 def sysinclude_dirs():
-    """Rutas de include del sistema (multiarch estilo Debian/Ubuntu)."""
+    """System include paths (Debian/Ubuntu-style multiarch)."""
     arch = platform.machine()
     triplet = _MULTIARCH.get(arch)
     if triplet is None and arch.startswith("arm"):

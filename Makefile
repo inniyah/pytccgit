@@ -1,9 +1,9 @@
 #!/usr/bin/make -f
 #
-# Construye el módulo de Python tccjit y el runtime libtcc1.
+# Builds the tccjit Python module and the libtcc1 runtime.
 #   sudo apt install pkg-config cython3 libpython3-dev
 #
-#   make            # módulo + rtlib/libtcc1.a
+#   make            # module + rtlib/libtcc1.a
 #   make test       # pytest
 #   make clean
 
@@ -16,12 +16,12 @@ CYTHON    ?= cython3
 PKGCONFIG ?= pkg-config
 RM        := rm -f
 
-# Sufijo del módulo (PEP 3149), p. ej. .cpython-312-x86_64-linux-gnu.so
+# Module suffix (PEP 3149), e.g. .cpython-312-x86_64-linux-gnu.so
 PY_EXT_SUFFIX := $(shell $(PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
 PY_CFLAGS     := $(shell $(PKGCONFIG) --cflags python3-embed)
 PY_LIBS       := $(shell $(PKGCONFIG) --libs python3-embed)
 
-# Ajustables desde la línea de comandos (make OPTS=-O0 CFLAGS=...)
+# Tunable from the command line (make OPTS=-O0 CFLAGS=...)
 OPTS   ?= -O2 -g
 CFLAGS ?=
 
@@ -38,7 +38,7 @@ CYFLAGS  := -3
 MODULE   := tccjit$(PY_EXT_SUFFIX)
 LIBTCC   := libtcc.a
 
-# Sub-make de TinyCC: siempre con $(MAKE) para heredar el jobserver.
+# TinyCC sub-make: always via $(MAKE) so it inherits the jobserver.
 TCC_MAKE := $(MAKE) -f Makefile.tcc CC=$(CC) AR=$(AR) RANLIB=$(RANLIB)
 TCC_SRCS := $(wildcard tinycc/*.c tinycc/*.h tinycc/include/*.h tinycc/lib/*.c tinycc/lib/*.S)
 
@@ -56,8 +56,8 @@ tccjit.c: tccjit.pyx
 $(LIBTCC): $(TCC_SRCS) Makefile.tcc c2str.c
 	+$(TCC_MAKE) $@
 
-# Depende de $(LIBTCC) para no lanzar dos sub-makes en paralelo sobre tinycc/
-# (ambos ejecutarían ./configure a la vez).
+# Depends on $(LIBTCC) so two sub-makes never run in parallel on tinycc/
+# (both would run ./configure at the same time).
 runtime: $(LIBTCC)
 	+$(TCC_MAKE) runtime
 

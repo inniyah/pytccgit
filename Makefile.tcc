@@ -20,8 +20,8 @@ WARNFLAGS   ?= -Wall -Wextra -Wno-unused-parameter
 PICFLAGS    ?= -fPIC
 CPPFLAGS    ?=
 CFLAGS      ?= $(OPTFLAGS) $(WARNFLAGS)
-# Imprescindibles aunque el entorno o la línea de comandos definan CFLAGS:
-# sin -fPIC, libtcc.a no puede enlazarse dentro del módulo de Python.
+# Mandatory even if the environment or command line sets CFLAGS:
+# without -fPIC, libtcc.a cannot be linked into the Python module.
 override CFLAGS += $(CSTD) $(PICFLAGS) $(CPPFLAGS)
 LDFLAGS     ?=
 LIBS        ?= -lm -ldl
@@ -56,8 +56,8 @@ endif
 INCLUDEDIR  ?= $(PREFIX)/include
 LIBDIR      ?= $(PREFIX)/lib
 # tccdir for includes + libtcc1-*.a
-# (el comentario va en su propia línea: al final de la asignación, make
-#  incluiría los espacios previos en el valor)
+# (keep comments on their own line: a trailing comment would make the
+#  preceding spaces part of the value)
 TCCDIRSTD   ?= $(PREFIX)/lib/tcc
 
 # ---- sources ----------------------------------------------------------------

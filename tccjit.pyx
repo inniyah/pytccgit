@@ -1,22 +1,22 @@
 # cython: language_level=3, boundscheck=False, cdivision=True
 #
-# NOTA: no se usa wraparound=False a nivel de módulo: convierte cualquier
-# índice negativo sobre listas (p. ej. msgs[-1]) en un acceso fuera de rango.
+# NOTE: wraparound=False is deliberately NOT set at module level: it turns any
+# negative index on a list (e.g. msgs[-1]) into an out-of-bounds read.
 """
-tccjit — wrapper mínimo y rápido de libtcc para compilar C en memoria.
+tccjit — minimal, fast libtcc wrapper to compile C code in memory.
 
-Uso típico::
+Typical usage::
 
     with TccJIT(options=["-nostdlib"], runtime="rtlib/libtcc1.a") as jit:
         jit.add_include_path("tinycc/include")
         jit.compile_string(src)
         jit.relocate()
         build = jit.fast_build("build")      # size_t build(uint32_t, uint8_t*, size_t)
-        f = jit.func("f", ctypes.c_int, ctypes.c_int)   # cualquier firma vía ctypes
+        f = jit.func("f", ctypes.c_int, ctypes.c_int)   # any signature via ctypes
 
-Las funciones obtenidas mantienen vivo el TccJIT que las creó. Usarlas tras
-close() lanza ValueError (fast_build) o es comportamiento indefinido (ctypes,
-porque ctypes no permite comprobarlo); no llames a close() mientras sigan en uso.
+Function objects keep their TccJIT alive. Calling them after close() raises
+ValueError (fast_build) or is undefined behaviour (ctypes, which cannot check
+it); do not call close() while they are still in use.
 """
 
 from libc.stdint cimport uint8_t, uint32_t, uintptr_t
@@ -61,8 +61,8 @@ cdef extern from "libtcc.h":
 cdef extern from "tcc_compat.h":
     int tcc_relocate_compat(TCCState *s)
 
-# Firma del camino rápido CAN. noexcept: así Cython no readquiere el GIL tras
-# cada llamada para comprobar si hubo excepción.
+# Fast-path CAN signature. noexcept: otherwise Cython re-acquires the GIL after
+# every call to check whether an exception was raised.
 ctypedef size_t (*build_fn_t)(uint32_t, uint8_t*, size_t) noexcept nogil
 
 
@@ -82,7 +82,7 @@ cdef str _decode(const char *msg):
     return PyBytes_FromStringAndSize(msg, strlen(msg)).decode("utf-8", "replace")
 
 
-# --- callback de errores/warnings de libtcc ---------------------------------
+# --- libtcc error/warning callback -------------------------------------------
 cdef void _tcc_err_cb(void *opaque, const char *msg) noexcept nogil:
     if opaque == NULL or msg == NULL:
         return
@@ -93,9 +93,9 @@ cdef void _tcc_err_cb(void *opaque, const char *msg) noexcept nogil:
             pass
 
 
-# --- puente de logging (C -> logging de Python) ------------------------------
-# Es global al módulo porque las funciones C no reciben contexto: el último
-# enable_logging() decide el logger para todas las instancias.
+# --- logging bridge (C -> Python logging) ------------------------------------
+# Module-global because the C functions receive no context: the last call to
+# enable_logging() selects the logger for every instance.
 cdef object _py_logger = None
 
 cdef void _emit_log(int level, const char *msg) noexcept nogil:
@@ -114,10 +114,10 @@ cdef void _log_info   (const char *msg) noexcept nogil: _emit_log(20, msg)
 cdef void _log_debug  (const char *msg) noexcept nogil: _emit_log(10, msg)
 
 
-# --- camino rápido: size_t build(uint32_t id, uint8_t *buf, size_t len) ------
+# --- fast path: size_t build(uint32_t id, uint8_t *buf, size_t len) ----------
 cdef class _CBuildFunc:
     cdef build_fn_t fn
-    cdef TccJIT owner          # mantiene vivo el código JIT
+    cdef TccJIT owner          # keeps the JIT code alive
     cdef readonly str name
 
     @staticmethod
@@ -131,7 +131,7 @@ cdef class _CBuildFunc:
     def __call__(self, uint32_t can_id, buf):
         if self.owner.S == NULL:
             raise ValueError(f"TccJIT is closed; cannot call {self.name!r}")
-        cdef unsigned char[::1] mv = buf      # exige buffer escribible y contiguo
+        cdef unsigned char[::1] mv = buf      # requires a writable, contiguous buffer
         cdef size_t n = mv.shape[0]
         cdef unsigned char *data = NULL
         cdef size_t ret
@@ -150,21 +150,21 @@ cdef class _CBuildFunc:
 # =============================================================================
 cdef class TccJIT:
     """
-    Wrapper de libtcc con salida en memoria.
+    libtcc wrapper with in-memory output.
 
-    Parámetros:
-      lib_path         directorio de tcc (CONFIG_TCCDIR) si no está instalado
-      include_dirs     rutas de include de usuario
-      sysinclude_dirs  rutas de include de sistema
-      options          opciones tipo línea de comandos ("-nostdlib", "-Wall"...)
-      runtime          ruta a libtcc1.a; se enlaza en relocate(). Necesario con
-                       -nostdlib si el código usa helpers del runtime (conversiones
-                       long double, divisiones de 64 bits en 32 bits, alloca...)
+    Parameters:
+      lib_path         tcc directory (CONFIG_TCCDIR) if tcc is not installed
+      include_dirs     user include paths
+      sysinclude_dirs  system include paths
+      options          command-line style options ("-nostdlib", "-Wall", ...)
+      runtime          path to libtcc1.a, linked in relocate(). Required with
+                       -nostdlib if the code needs runtime helpers (long double
+                       conversions, 64-bit division on 32-bit targets, alloca...)
     """
     cdef TCCState *S
-    cdef list  _msgs          # errores/warnings emitidos por libtcc
-    cdef dict  _keepalive     # callbacks CFUNCTYPE y otros objetos a mantener vivos
-    cdef dict  _fast          # caché de fast_build
+    cdef list  _msgs          # errors/warnings reported by libtcc
+    cdef dict  _keepalive     # CFUNCTYPE callbacks and other objects to keep alive
+    cdef dict  _fast          # fast_build cache
     cdef bint  _relocated
     cdef bytes _runtime
 
@@ -179,13 +179,13 @@ cdef class TccJIT:
         self.S = tcc_new()
         if self.S == NULL:
             raise MemoryError("tcc_new failed")
-        # Primero el callback, para capturar también los errores de opciones.
+        # Register the callback first so option errors are captured too.
         tcc_set_error_func(self.S, <void*>self, _tcc_err_cb)
 
         if lib_path:
             tcc_set_lib_path(self.S, os.fsencode(lib_path))
-        # Las opciones van ANTES de tcc_set_output_type (como hace tcc.c):
-        # algunas, como -Wl,-nostdlib, solo tienen efecto si se aplican antes.
+        # Options go BEFORE tcc_set_output_type (as tcc.c does): some of them,
+        # such as -Wl,-nostdlib, only take effect if applied first.
         self.options(*options)
         if tcc_set_output_type(self.S, TCC_OUTPUT_MEMORY) != 0:
             self._raise("tcc_set_output_type failed", 0)
@@ -194,12 +194,12 @@ cdef class TccJIT:
         for p in sysinclude_dirs:
             self.add_sysinclude_path(p)
 
-        # Helpers de libc que el compilador puede emitir implícitamente
+        # libc helpers the compiler may emit implicitly
         tcc_add_symbol(self.S, b"memcpy",  <void*>memcpy)
         tcc_add_symbol(self.S, b"memset",  <void*>memset)
         tcc_add_symbol(self.S, b"memmove", <void*>memmove)
         tcc_add_symbol(self.S, b"memcmp",  <void*>memcmp)
-        # Si algo lanza en __cinit__, __dealloc__ libera self.S igualmente.
+        # If anything above raises, __dealloc__ still frees self.S.
 
     def __dealloc__(self):
         if self.S != NULL:
@@ -213,7 +213,7 @@ cdef class TccJIT:
         self.close()
 
     def close(self):
-        """Libera el estado de tcc. Las funciones obtenidas dejan de ser válidas."""
+        """Free the tcc state. Function objects obtained from it become invalid."""
         if self.S != NULL:
             tcc_delete(self.S)
             self.S = NULL
@@ -228,7 +228,7 @@ cdef class TccJIT:
     def relocated(self):
         return bool(self._relocated)
 
-    # ---- comprobaciones de estado --------------------------------------------
+    # ---- state checks -----------------------------------------------------------
     cdef TCCState* _state(self) except NULL:
         if self.S == NULL:
             raise ValueError("TccJIT is closed")
@@ -246,9 +246,9 @@ cdef class TccJIT:
             raise RuntimeError("call relocate() before looking up symbols")
         return s
 
-    # ---- diagnósticos ---------------------------------------------------------
+    # ---- diagnostics ------------------------------------------------------------
     cdef int _raise(self, str what, Py_ssize_t start) except -1:
-        """Lanza RuntimeError con los mensajes de libtcc emitidos desde `start`."""
+        """Raise RuntimeError with the libtcc messages emitted since `start`."""
         new = self._msgs[start:]
         if new:
             raise RuntimeError(what + ":\n" + "\n".join(new))
@@ -256,7 +256,7 @@ cdef class TccJIT:
 
     @property
     def messages(self):
-        """Copia de todos los errores/warnings emitidos por libtcc."""
+        """Copy of every error/warning reported by libtcc."""
         return list(self._msgs)
 
     def last_error(self):
@@ -266,7 +266,7 @@ cdef class TccJIT:
     def clear_messages(self):
         self._msgs.clear()
 
-    # ---- configuración --------------------------------------------------------
+    # ---- configuration ----------------------------------------------------------
     def options(self, *opts):
         cdef TCCState *s = self._building()
         cdef Py_ssize_t start
@@ -288,13 +288,13 @@ cdef class TccJIT:
             raise RuntimeError(f"tcc_add_library_path({path!r}) failed")
 
     def add_library(self, name: str):
-        """Equivale a -lname. Llámalo después de compilar lo que la necesita."""
+        """Same as -lname. Call it after compiling the code that needs it."""
         cdef Py_ssize_t start = len(self._msgs)
         if tcc_add_library(self._building(), name.encode()) != 0:
             self._raise(f"tcc_add_library({name!r}) failed", start)
 
     def add_file(self, path):
-        """Añade un .c, .o, .a o .so a la unidad de enlazado."""
+        """Add a .c, .o, .a or .so file to the link."""
         cdef Py_ssize_t start = len(self._msgs)
         if tcc_add_file(self._building(), os.fsencode(path)) != 0:
             self._raise(f"tcc_add_file({path!r}) failed", start)
@@ -310,7 +310,7 @@ cdef class TccJIT:
         tcc_undefine_symbol(self._building(), sym.encode())
 
     def add_symbol(self, name, addr):
-        """Expone una dirección (int) como símbolo C. Debe hacerse antes de relocate()."""
+        """Expose an address (int) as a C symbol. Must be done before relocate()."""
         cdef TCCState *s = self._building()
         cdef void *ptr = <void*><uintptr_t>addr
         if tcc_add_symbol(s, _symname(name), ptr) != 0:
@@ -318,7 +318,7 @@ cdef class TccJIT:
 
     def add_callback(self, name: str, restype, argtypes, pyfunc):
         """
-        Expone un callable de Python como símbolo C:
+        Expose a Python callable as a C symbol:
             jit.add_callback("on_frame", ctypes.c_int, [ctypes.c_void_p], pyfunc)
         """
         c_cb = ctypes.CFUNCTYPE(restype, *argtypes)(pyfunc)
@@ -327,7 +327,7 @@ cdef class TccJIT:
         return c_cb
 
     def add_callback_safe(self, name: str, restype, argtypes, pyfunc, errval=-1):
-        """Como add_callback, pero captura excepciones y devuelve `errval`."""
+        """Like add_callback, but catches exceptions and returns `errval`."""
         msgs = self._msgs
         def wrapper(*args):
             try:
@@ -339,12 +339,12 @@ cdef class TccJIT:
 
     def enable_logging(self, logger=None):
         """
-        Hace disponibles para el código compilado:
+        Make these available to compiled code:
             extern void log_error  (const char*);
             extern void log_warning(const char*);
             extern void log_info   (const char*);
             extern void log_debug  (const char*);
-        El logger es global al módulo (afecta a todas las instancias).
+        The logger is module-global (it affects every instance).
         """
         global _py_logger
         cdef TCCState *s = self._building()
@@ -355,7 +355,7 @@ cdef class TccJIT:
            tcc_add_symbol(s, b"log_debug",   <void*>_log_debug)   != 0:
             raise RuntimeError("tcc_add_symbol(log_*) failed")
 
-    # ---- compilación ----------------------------------------------------------
+    # ---- compilation ------------------------------------------------------------
     def compile_string(self, src):
         cdef TCCState *s = self._building()
         cdef bytes b = bytes(src) if isinstance(src, (bytes, bytearray)) else (<str?>src).encode()
@@ -368,19 +368,19 @@ cdef class TccJIT:
             self.compile_string(f.read())
 
     def relocate(self):
-        # _building() impide la segunda llamada: libtcc hace exit() si se
-        # llama a tcc_relocate() dos veces, lo que mataría el intérprete.
+        # _building() rejects a second call: libtcc calls exit() if
+        # tcc_relocate() is called twice, which would kill the interpreter.
         cdef TCCState *s = self._building()
         cdef Py_ssize_t start = len(self._msgs)
         if self._runtime is not None:
-            # Debe añadirse tras compilar para que el .a resuelva lo que falte.
+            # Added after compiling so the archive resolves what is missing.
             if tcc_add_file(s, self._runtime) != 0:
                 self._raise(f"cannot add runtime {self._runtime.decode(errors='replace')!r}", start)
         if tcc_relocate_compat(s) != 0:
             self._raise("tcc_relocate failed", start)
         self._relocated = True
 
-    # ---- símbolos -------------------------------------------------------------
+    # ---- symbols ----------------------------------------------------------------
     def has(self, name) -> bool:
         return tcc_get_symbol(self._linked(), _symname(name)) != NULL
 
@@ -388,14 +388,14 @@ cdef class TccJIT:
         return self.has(name)
 
     def addr(self, name) -> int:
-        """Dirección cruda de un símbolo compilado."""
+        """Raw address of a compiled symbol."""
         cdef void *p = tcc_get_symbol(self._linked(), _symname(name))
         if p == NULL:
             raise KeyError(f"symbol {name!r} not found")
         return <uintptr_t>p
 
     def __getitem__(self, name):
-        """jit['sym'] -> dirección (int). Para llamar: func() o fast_build()."""
+        """jit['sym'] -> address (int). To call it, use func() or fast_build()."""
         return self.addr(name)
 
     def get(self, name, default=None):
@@ -405,22 +405,22 @@ cdef class TccJIT:
             return default
 
     def keep(self, name, obj):
-        """Mantiene `obj` vivo mientras viva la instancia (o hasta close())."""
+        """Keep `obj` alive as long as this instance (or until close())."""
         self._keepalive[name] = obj
         return obj
 
     def as_function(self, name, restype, argtypes):
-        """Callable ctypes para cualquier firma. Mantiene vivo este TccJIT."""
+        """ctypes callable for any signature. Keeps this TccJIT alive."""
         fn = ctypes.CFUNCTYPE(restype, *argtypes)(self.addr(name))
         fn._tccjit_owner = self
         return fn
 
     def func(self, name, restype, *argtypes):
-        """Atajo: jit.func("f", c_int, c_int, c_void_p). Usa restype=None para void."""
+        """Shortcut: jit.func("f", c_int, c_int, c_void_p). Use restype=None for void."""
         return self.as_function(name, restype, argtypes)
 
     def fast_build(self, name="build"):
-        """Callable optimizado para size_t name(uint32_t id, uint8_t *buf, size_t len)."""
+        """Optimized callable for size_t name(uint32_t id, uint8_t *buf, size_t len)."""
         cdef bytes key = _symname(name)
         cached = self._fast.get(key)
         if cached is not None:
@@ -432,12 +432,12 @@ cdef class TccJIT:
         self._fast[key] = cb
         return cb
 
-    # ---- punteros / buffers ---------------------------------------------------
+    # ---- pointers / buffers -----------------------------------------------------
     @staticmethod
     def view_from_address(addr: int, nbytes: int) -> memoryview:
         """
-        memoryview escribible sobre memoria C cruda. No mantiene viva esa
-        memoria: es responsabilidad del llamador que siga siendo válida.
+        Writable memoryview over raw C memory. It does NOT keep that memory
+        alive: the caller must ensure it stays valid.
         """
         if addr == 0:
             raise ValueError("NULL address")
@@ -448,9 +448,9 @@ cdef class TccJIT:
     @staticmethod
     def u8_buffer(obj):
         """
-        Devuelve un array ctypes c_ubyte que comparte memoria con `obj` y lo
-        mantiene "anclado" (un bytearray no puede redimensionarse mientras el
-        array exista). Dirección: ctypes.addressof(arr); tamaño: len(arr).
+        Return a ctypes c_ubyte array sharing memory with `obj` that keeps it
+        pinned (a bytearray cannot be resized while the array exists).
+        Address: ctypes.addressof(arr); size: len(arr).
         """
         mv = memoryview(obj)
         if mv.readonly:
@@ -462,5 +462,5 @@ cdef class TccJIT:
 
     @staticmethod
     def as_u8_ptr(obj):
-        """POINTER(c_uint8) a `obj`; el puntero mantiene el buffer anclado."""
+        """POINTER(c_uint8) to `obj`; the pointer keeps the buffer pinned."""
         return ctypes.cast(TccJIT.u8_buffer(obj), ctypes.POINTER(ctypes.c_uint8))
