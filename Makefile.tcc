@@ -1,9 +1,9 @@
 # Minimal TinyCC build: libtcc.so / libtcc.a for the host.
 # Usage:
-#   make -f Makefile.min            # build shared + static
-#   make -f Makefile.min libtcc.so  # just shared
-#   make -f Makefile.min install    # install to PREFIX
-#   make -f Makefile.min clean
+#   make -f Makefile.tcc            # build shared + static + runtime
+#   make -f Makefile.tcc libtcc.so  # just shared
+#   make -f Makefile.tcc install    # install to PREFIX
+#   make -f Makefile.tcc clean
 
 # ---- config -----------------------------------------------------------------
 
@@ -19,7 +19,10 @@ OPTFLAGS    ?= -O2 -g
 WARNFLAGS   ?= -Wall -Wextra -Wno-unused-parameter
 PICFLAGS    ?= -fPIC
 CPPFLAGS    ?=
-CFLAGS      ?= $(CSTD) $(OPTFLAGS) $(WARNFLAGS) $(PICFLAGS) $(CPPFLAGS)
+CFLAGS      ?= $(OPTFLAGS) $(WARNFLAGS)
+# Imprescindibles aunque el entorno o la línea de comandos definan CFLAGS:
+# sin -fPIC, libtcc.a no puede enlazarse dentro del módulo de Python.
+override CFLAGS += $(CSTD) $(PICFLAGS) $(CPPFLAGS)
 LDFLAGS     ?=
 LIBS        ?= -lm -ldl
 
@@ -29,7 +32,7 @@ ifeq ($(UNAME_S),Darwin)
   SO_MAJOR ?= 0
   SO_NAME  ?= libtcc.$(SO_MAJOR).dylib
   SO_FILE  ?= libtcc.dylib
-  SO_LDFLAGS = -dynamiclib -Wl,-install_name,@rpath/$(SO_FILE) -Wl,-compatibility_version,$(SO_MAJOR).0 -Wl,-current_version,$(SO_MAJOR).0
+  SO_LDFLAGS = -dynamiclib -Wl,-install_name,@rpath/$(SO_NAME) -Wl,-compatibility_version,$(SO_MAJOR).0 -Wl,-current_version,$(SO_MAJOR).0
 else
   SO_MAJOR ?= 0
   SO_NAME  ?= libtcc.so.$(SO_MAJOR)
@@ -52,7 +55,10 @@ endif
 # Where to install headers and libs
 INCLUDEDIR  ?= $(PREFIX)/include
 LIBDIR      ?= $(PREFIX)/lib
-TCCDIRSTD   ?= $(PREFIX)/lib/tcc      # tccdir for includes + libtcc1-*.a
+# tccdir for includes + libtcc1-*.a
+# (el comentario va en su propia línea: al final de la asignación, make
+#  incluiría los espacios previos en el valor)
+TCCDIRSTD   ?= $(PREFIX)/lib/tcc
 
 # ---- sources ----------------------------------------------------------------
 
@@ -151,7 +157,6 @@ libtcc.a: $(LIB_OBJS)
 	$(RANLIB) $@
 
 # Shared lib (versioned SONAME)
-$(SO_FILE): CFLAGS += -fPIC
 $(SO_FILE): $(LIB_OBJS)
 	$(CC) $(SO_LDFLAGS) -o $@ $^ $(LDFLAGS) $(LIBS)
 
@@ -186,12 +191,12 @@ RT_OBJS := $(patsubst $(TINYCC_DIR)/lib/%.c,$(RTLIB_DIR)/%.o,$(filter %.c,$(RT_S
            $(patsubst $(TINYCC_DIR)/lib/%.S,$(RTLIB_DIR)/%.o,$(filter %.S,$(RT_SRC)))
 
 # C runtime objects (no PIC / no stack protector)
-$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.c
+$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.c $(TINYCC_DIR)/config.h
 	@mkdir -p $(RTLIB_DIR)
 	$(CC) -c $< -o $@ -O2 -fno-stack-protector $(INCLUDES)
 
 # ASM runtime objects
-$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.S
+$(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.S $(TINYCC_DIR)/config.h
 	@mkdir -p $(RTLIB_DIR)
 	$(CC) -c $< -o $@ $(INCLUDES)
 
@@ -204,13 +209,12 @@ $(LIBTCC1): $(RT_OBJS)
 $(RTLIB_DIR)/libtcc1.a: $(LIBTCC1)
 	ln -sf $(notdir $(LIBTCC1)) $@
 
-.PHONY: runtime
 runtime: $(LIBTCC1) $(RTLIB_DIR)/libtcc1.a
 
 # ---- install ----------------------------------------------------------------
 
 # Linux install
-install: $(SO_FILE) libtcc.a rtlib
+install: $(SO_FILE) libtcc.a runtime
 	@echo ">> installing to $(DESTDIR)$(PREFIX)"
 	# libs
 	install -d "$(DESTDIR)$(LIBDIR)"
@@ -232,8 +236,9 @@ install: $(SO_FILE) libtcc.a rtlib
 clean:
 	@rm -f $(LIB_OBJS) $(SO_FILE) libtcc.a
 	@rm -f $(TCCDEFS_BIN) $(TCCDEFS_OUT)
+	@rm -f $(TINYCC_DIR)/config.h $(TINYCC_DIR)/config.mak $(TINYCC_DIR)/config.texi
 	@rm -rf $(RTLIB_DIR)
 	@rm -f *~ */*~
 	@echo ">> cleaned"
 
-.PHONY: all install clean
+.PHONY: all runtime install clean

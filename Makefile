@@ -1,164 +1,74 @@
 #!/usr/bin/make -f
+#
+# Construye el módulo de Python tccjit y el runtime libtcc1.
+#   sudo apt install pkg-config cython3 libpython3-dev
+#
+#   make            # módulo + rtlib/libtcc1.a
+#   make test       # pytest
+#   make clean
 
-# sudo apt install pkg-config cython3 libpython3-dev
+TRGT      ?=
+CC        := $(TRGT)gcc
+AR        := $(TRGT)ar
+RANLIB    := $(TRGT)ranlib
+PYTHON    ?= python3
+CYTHON    ?= cython3
+PKGCONFIG ?= pkg-config
+RM        := rm -f
 
-PACKAGES= python3-embed
+# Sufijo del módulo (PEP 3149), p. ej. .cpython-312-x86_64-linux-gnu.so
+PY_EXT_SUFFIX := $(shell $(PYTHON) -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")
+PY_CFLAGS     := $(shell $(PKGCONFIG) --cflags python3-embed)
+PY_LIBS       := $(shell $(PKGCONFIG) --libs python3-embed)
 
-NUM_CPUS ?= $(shell grep -c '^processor' /proc/cpuinfo)
+# Ajustables desde la línea de comandos (make OPTS=-O0 CFLAGS=...)
+OPTS   ?= -O2 -g
+CFLAGS ?=
 
-ARCH_NAME := $(shell '$(TRGT)gcc' -dumpmachine)
+CSTD     := -std=gnu17
+WARN     := -Wall -Wno-deprecated-declarations -Werror=format-security
+HARDEN   := -fwrapv -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIC
+DEFS     := -DNDEBUG
+INCS     := -I. -Itinycc
+LDFLAGS  := -Wl,-O1 -Wl,-z,relro -Wl,--as-needed -Wl,--no-undefined -Wl,-Bsymbolic-functions
+LIBS     := -lm -ldl -lpthread
 
-# See: https://peps.python.org/pep-3149/
-PYMOD_SOABI := $(shell python3 -c "import sysconfig; print(sysconfig.get_config_var('SOABI'));")
-PYMOD_SUFFIX := $(shell python3 -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'));")
+CYFLAGS  := -3
 
-TRGT=
+MODULE   := tccjit$(PY_EXT_SUFFIX)
+LIBTCC   := libtcc.a
 
-CC   = $(TRGT)gcc
-CXX  = $(TRGT)g++
-AS   = $(TRGT)gcc -x assembler-with-cpp
+# Sub-make de TinyCC: siempre con $(MAKE) para heredar el jobserver.
+TCC_MAKE := $(MAKE) -f Makefile.tcc CC=$(CC) AR=$(AR) RANLIB=$(RANLIB)
+TCC_SRCS := $(wildcard tinycc/*.c tinycc/*.h tinycc/include/*.h tinycc/lib/*.c tinycc/lib/*.S)
 
-LD   = $(TRGT)g++
-AR   = $(TRGT)ar rvc
+all: $(MODULE) runtime
 
-RM= rm --force --verbose
+$(MODULE): tccjit.o $(LIBTCC)
+	$(CC) -shared $(LDFLAGS) -o $@ $^ $(LIBS) $(PY_LIBS)
 
-PYTHON= python3
-CYTHON= cython3
+tccjit.o: tccjit.c tcc_compat.h tinycc/libtcc.h
+	$(CC) $(CSTD) $(OPTS) $(WARN) $(HARDEN) $(DEFS) $(INCS) $(PY_CFLAGS) $(CFLAGS) -c -o $@ $<
 
-PKGCONFIG= pkg-config
+tccjit.c: tccjit.pyx
+	$(CYTHON) $(CYFLAGS) -o $@ $<
 
-ifndef PACKAGES
-PKG_CONFIG_CFLAGS=
-PKG_CONFIG_LDFLAGS=
-PKG_CONFIG_LIBS=
-else
-PKG_CONFIG_CFLAGS=`pkg-config --cflags $(PACKAGES)`
-PKG_CONFIG_LDFLAGS=`pkg-config --libs-only-L $(PACKAGES)`
-PKG_CONFIG_LIBS=`pkg-config --libs-only-l $(PACKAGES)`
-endif
+$(LIBTCC): $(TCC_SRCS) Makefile.tcc c2str.c
+	+$(TCC_MAKE) $@
 
-CFLAGS= \
-	-Wall \
-	-fwrapv \
-	-fstack-protector-strong \
-	-Wall \
-	-Wformat \
-	-Wno-deprecated-declarations \
-	-Werror=format-security \
-	-Wdate-time \
-	-D_FORTIFY_SOURCE=2 \
-	-fPIC
+# Depende de $(LIBTCC) para no lanzar dos sub-makes en paralelo sobre tinycc/
+# (ambos ejecutarían ./configure a la vez).
+runtime: $(LIBTCC)
+	+$(TCC_MAKE) runtime
 
-LDFLAGS= \
-	-Wl,-O1 \
-	-Wl,-Bsymbolic-functions \
-	-Wl,-z,relro \
-	-Wl,--as-needed \
-	-Wl,--no-undefined \
-	-Wl,--no-allow-shlib-undefined \
-	-Wl,-Bsymbolic-functions \
-	-Wl,--dynamic-list-cpp-new \
-	-Wl,--dynamic-list-cpp-typeinfo
-
-CYFLAGS= \
-	-3 \
-	--cplus \
-	-X language_level=3 \
-	-X boundscheck=False
-
-CSTD=-std=gnu17
-CPPSTD=-std=gnu++17
-
-OPTS= -O2 -g
-
-DEFS= \
-	-DNDEBUG \
-	-D_LARGEFILE64_SOURCE \
-	-D_FILE_OFFSET_BITS=64 \
-	-DGL_GLEXT_PROTOTYPES
-
-INCS= \
-	-Iinclude
-
-CYINCS= \
-	-Icython \
-	-Iinclude \
-	-Isrc
-
-LIBS= \
-	-Llibs \
-	-lpthread \
-	-ldl
-
-PYX_NAMES= $(subst .pyx,,$(foreach F,$(shell find src -name *.pyx),$(lastword $(subst /, ,$F))))
-
-#~ PYX_SRCS= $(PYX_NAMES:%=src/%.pyx)
-#~ PYX_CPPS= $(subst .pyx,.cpp,$(PYX_SRCS))
-#~ PYX_OBJS= $(subst .pyx,.o,$(PYX_SRCS))
-
-all: libs \
-	tccjit$(PYMOD_SUFFIX)
-
-libs: \
-	libtcc.a \
-	test.$(ARCH_NAME).so
-
-TEST_OBJS= \
-
-test.$(ARCH_NAME).so: $(TEST_OBJS)
-	$(LD) -shared $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
-
-tccjit$(PYMOD_SUFFIX): tccjit.o libtcc.a
-
-%.bin:
-	$(LD) $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
-
-%$(PYMOD_SUFFIX):
-	$(LD) -shared $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
-
-%.$(ARCH_NAME).so:
-	$(LD) -shared -Wl,-soname,$@ $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
-
-lib%.so:
-	$(LD) -shared $(CPPSTD) $(CSTD) $(LDFLAGS) $(PKG_CONFIG_LDFLAGS) -o $@ $^ $(LIBS) $(PKG_CONFIG_LIBS)
-
-%.a:
-	$(AR) $@ $^
-
-%.o: %.cpp
-	$(CXX) $(CPPSTD) $(OPTS) -o $@ -c $< $(DEFS) $(INCS) $(CFLAGS) $(PKG_CONFIG_CFLAGS)
-
-%.o: %.c
-	$(CC) $(CSTD) $(OPTS) -o $@ -c $< $(DEFS) $(INCS) $(CFLAGS) $(PKG_CONFIG_CFLAGS)
-
-%.cpp %.h %_api.h: %.pyx
-	$(CYTHON) $(CYFLAGS) $(CYINCS) -o $*.cpp $<
-
-
-libtcc.a:
-	make -f Makefile.tcc libtcc.a runtime
-
-
-info:
-	@echo PYX_NAMES: $(PYX_NAMES)
-	@echo PYX_SRCS:  $(PYX_SRCS)
-	@echo PYX_OBJS:  $(PYX_OBJS)
+test: all
+	$(PYTHON) -m pytest -q
 
 clean:
-	make -f Makefile.tcc $@
-	@#~ $(RM) $(subst .pyx,.cpp,$(PYX_SRCS))
-	@#~ $(RM) $(subst .pyx,_api.cpp,$(PYX_SRCS))
-	@#~ $(RM) $(subst .pyx,.h,$(PYX_SRCS))
-	@#~ $(RM) $(subst .pyx,_api.h,$(PYX_SRCS))
-	@$(RM) $(PYX_OBJS) $(TEST_OBJS)
-	@find . -name '*.o' -exec $(RM) {} +
-	@find . -name '*.a' -exec $(RM) {} +
-	@find . -maxdepth 0 -name '*.so' -exec $(RM) {} +
-	@find . -name '*.pyc' -exec $(RM) {} +
-	@find . -name '*.pyo' -exec $(RM) {} +
-	@find . -name '*.bak' -exec $(RM) {} +
-	@find . -name '*~' -exec $(RM) {} +
-	@$(RM) core
+	+$(MAKE) -f Makefile.tcc clean
+	$(RM) tccjit.c tccjit.cpp tccjit.o tccjit*.so
+	find . -name '__pycache__' -type d -prune -exec rm -rf {} +
+	find . \( -name '*.pyc' -o -name '*~' -o -name '*.bak' \) -exec $(RM) {} +
+	$(RM) -r .pytest_cache
 
-.PHONY: all clean info
+.PHONY: all runtime test clean
