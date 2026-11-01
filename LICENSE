@@ -1,0 +1,12 @@
+pytccgit is dual-licensed. You may use, modify and redistribute it under the
+terms of EITHER of the following licenses, at your option:
+
+  * the GNU Lesser General Public License, version 2.1 or (at your option)
+    any later version (see LICENSE-LGPL), or
+  * the MIT License (see LICENSE-MIT).
+
+SPDX-License-Identifier: LGPL-2.1-or-later OR MIT
+
+This applies to the pytccgit files only. The bundled TinyCC sources in
+tinycc/ keep their own license (GNU LGPL; see tinycc/COPYING and
+tinycc/RELICENSING), and binaries that include libtcc remain subject to it.

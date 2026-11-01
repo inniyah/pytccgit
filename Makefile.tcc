@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2025-2026 Miriam Ruiz <miriam@debian.org>
+# SPDX-License-Identifier: LGPL-2.1-or-later OR MIT
+# Part of pytccgit: https://github.com/inniyah/pytccgit
+
 # Minimal TinyCC build: libtcc.so / libtcc.a for the host.
 # Usage:
 #   make -f Makefile.tcc            # build shared + static + runtime

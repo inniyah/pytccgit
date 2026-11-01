@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2025-2026 Miriam Ruiz <miriam@debian.org>
+ * SPDX-License-Identifier: LGPL-2.1-or-later OR MIT
+ * Part of pytccgit: https://github.com/inniyah/pytccgit */
 /* c2str.c — generate tccdefs_.h for inclusion inside: cstr_cat(cs, <here> ); */
 #include <stdio.h>
 

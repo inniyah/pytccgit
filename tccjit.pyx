@@ -1,4 +1,7 @@
 # cython: language_level=3, boundscheck=False, cdivision=True
+# SPDX-FileCopyrightText: 2025-2026 Miriam Ruiz <miriam@debian.org>
+# SPDX-License-Identifier: LGPL-2.1-or-later OR MIT
+# Part of pytccgit: https://github.com/inniyah/pytccgit
 #
 # NOTE: wraparound=False is deliberately NOT set at module level: it turns any
 # negative index on a list (e.g. msgs[-1]) into an out-of-bounds read.

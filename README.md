@@ -1,5 +1,7 @@
 # pytccgit — a C JIT for Python, powered by TinyCC
 
+[![License: LGPL-2.1+ OR MIT](https://img.shields.io/badge/License-LGPL--2.1%2B%20OR%20MIT-blue.svg)](LICENSE)
+
 **English** | [Español](README.es.md)
 
 `tccjit` is a Python module written in Cython that compiles C code **in memory, at runtime**, using [TinyCC](https://repo.or.cz/tinycc.git) (libtcc), and exposes the result as functions you can call from Python.
@@ -127,6 +129,15 @@ sudo apt install build-essential pkg-config python3-dev cython3 python3-pytest
 If your distribution's Cython is too old, install a recent one in a virtual environment with `pip install cython pytest`.
 
 ## Building
+
+Get the code:
+
+```bash
+git clone https://github.com/inniyah/pytccgit.git
+cd pytccgit
+```
+
+Then build:
 
 ```bash
 make            # libtcc.a + tccjit module + rtlib/libtcc1.a
@@ -341,9 +352,21 @@ The instance is a context manager (`with`) that calls `close()` on exit.
 ├── test_tccjit.py    # tests
 ├── README.md         # English documentation
 ├── README.es.md      # Spanish documentation
+├── LICENSE           # dual license: LGPL-2.1-or-later OR MIT
+├── LICENSE-LGPL
+├── LICENSE-MIT
 └── tinycc/           # TinyCC 0.9.28rc (upstream copy)
 ```
 
 ## License
 
-TinyCC is distributed under the **GNU LGPL v2.1** (see `tinycc/COPYING` and `tinycc/RELICENSING`). The module links `libtcc.a` statically, so if you distribute binaries, review the LGPL obligations that apply to static linking.
+pytccgit is **dual-licensed** under the **GNU Lesser General Public License, version 2.1 or (at your option) any later version**, or the **MIT License**, at your option (`LGPL-2.1-or-later OR MIT`). See [`LICENSE`](LICENSE), [`LICENSE-LGPL`](LICENSE-LGPL) and [`LICENSE-MIT`](LICENSE-MIT). Each source file carries an `SPDX-License-Identifier` header.
+
+The dual license is meant to impose no more restrictions than TinyCC itself: the LGPL matches TinyCC's license, and the MIT option follows the direction of its ongoing relicensing effort (see below).
+
+Bundled third-party code keeps its own license:
+
+- **TinyCC** (`tinycc/`) is distributed under the GNU LGPL (see `tinycc/COPYING`). Some of its authors have also agreed to relicense their contributions under an MIT-style license (see `tinycc/RELICENSING`), but that does not cover the whole code base, so the LGPL still applies to it as a whole.
+- **`tinycc/lib/atomic.S`**, part of the `libtcc1` runtime, is extracted from GCC's `libatomic` and is licensed under `GPL-3.0-or-later WITH GCC-exception-3.1`. The GCC Runtime Library Exception allows linking it into code under any license.
+
+Choosing the MIT option for pytccgit does not change TinyCC's terms: since the module links `libtcc.a` statically, anyone who distributes binaries must make the corresponding TinyCC source available, including any modifications to it, as the LGPL requires. Pointing to this public repository at the matching version is enough.
