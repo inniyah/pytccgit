@@ -166,35 +166,36 @@ $(SO_FILE): $(LIB_OBJS)
 RTLIB_DIR := rtlib
 LIBTCC1   := $(RTLIB_DIR)/libtcc1-$(TARGET).a
 
-# core runtime sources (present on all arches)
-RT_SRC := \
-  $(TINYCC_DIR)/lib/libtcc1.c \
-  $(TINYCC_DIR)/lib/va_list.c
+# Runtime sources, mirroring OBJ-<arch> in tinycc/lib/Makefile (Linux targets).
+# Keep this in sync when updating tinycc/.
+RT_COMMON := stdatomic.c atomic.S builtin.c alloca.S alloca-bt.S dsohandle.c
 
-# bounds-check helpers (not used on macOS)
+RT_ARCH-i386    := libtcc1.c pic86.S
+RT_ARCH-x86_64  := libtcc1.c va_list.c
+RT_ARCH-arm     := libtcc1.c armeabi.c armflush.c
+RT_ARCH-arm64   := lib-arm64.c armflush.c
+RT_ARCH-riscv64 := lib-arm64.c armflush.c
+
+ifeq ($(RT_ARCH-$(TARGET)),)
+  $(error unsupported runtime target '$(TARGET)')
+endif
+
+RT_SRC := $(addprefix $(TINYCC_DIR)/lib/,$(RT_ARCH-$(TARGET)) $(RT_COMMON))
+
+# bounds-check helpers (only pulled in when code is compiled with -b)
 ifneq ($(shell uname -s),Darwin)
   RT_SRC += $(TINYCC_DIR)/lib/bcheck.c
 endif
-
-# alloca shims:
-# upstream sometimes ships arch-suffixed files; your tree has generic ones.
-# include them for x86/x86_64 if they exist.
-ifeq ($(TARGET),i386)
-  RT_SRC += $(wildcard $(TINYCC_DIR)/lib/alloca*.S)
-endif
-ifeq ($(TARGET),x86_64)
-  RT_SRC += $(wildcard $(TINYCC_DIR)/lib/alloca*.S)
-endif
-# (arm/arm64/riscv64 typically don't need alloca .S)
 
 # compile runtime objects
 RT_OBJS := $(patsubst $(TINYCC_DIR)/lib/%.c,$(RTLIB_DIR)/%.o,$(filter %.c,$(RT_SRC))) \
            $(patsubst $(TINYCC_DIR)/lib/%.S,$(RTLIB_DIR)/%.o,$(filter %.S,$(RT_SRC)))
 
-# C runtime objects (no PIC / no stack protector)
+# C runtime objects (no PIC / no stack protector / no _FORTIFY_SOURCE: the
+# JIT links them without libc, so __*_chk helpers would be unresolved)
 $(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.c $(TINYCC_DIR)/config.h
 	@mkdir -p $(RTLIB_DIR)
-	$(CC) -c $< -o $@ -O2 -fno-stack-protector $(INCLUDES)
+	$(CC) -c $< -o $@ -O2 -fno-stack-protector -U_FORTIFY_SOURCE $(INCLUDES)
 
 # ASM runtime objects
 $(RTLIB_DIR)/%.o: $(TINYCC_DIR)/lib/%.S $(TINYCC_DIR)/config.h

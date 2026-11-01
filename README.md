@@ -95,7 +95,9 @@ Several situations that end in a *segfault* or an `exit()` inside libtcc are tur
 
 ### The `libtcc1` runtime
 
-Some operations have no direct instruction on every architecture: `long double` conversions, 64-bit division on 32-bit targets, `alloca`… tcc compiles them into calls to functions in `libtcc1.a`. With `-nostdlib`, tcc does **not** link that runtime on its own. That is why `TccJIT` takes a `runtime=` parameter and adds the archive in `relocate()`, right after compilation, when the linker knows which symbols are missing.
+Some features are not emitted as inline instructions: `long double` conversions, 64-bit division on 32-bit targets, `alloca`, `va_arg` on x86_64, C11 atomics (`<stdatomic.h>`) and bit builtins such as `__builtin_popcount` or `__builtin_clz`. tcc compiles them into calls to functions in `libtcc1.a`. With `-nostdlib`, tcc does **not** link that runtime on its own. That is why `TccJIT` takes a `runtime=` parameter and adds the archive in `relocate()`, right after compilation, when the linker knows which symbols are missing.
+
+The runtime also needs a few libc functions (`memcpy`, `memset`, `memmove`, `memcmp`, `abort`), which do not exist under `-nostdlib`. `TccJIT` registers them as symbols automatically.
 
 ## Use cases
 
@@ -162,6 +164,10 @@ To clean up:
 make clean
 ```
 
+### Updating TinyCC
+
+`tinycc/` is a plain copy of upstream; to update it, replace the directory and rebuild with `make clean && make && make test`. The public API (`libtcc.h`) is very stable, but upstream occasionally reorganizes the runtime: compare the `OBJ-<arch>` lists in `tinycc/lib/Makefile` against `RT_COMMON` / `RT_ARCH-<arch>` in `Makefile.tcc` and keep them in sync. The `test_runtime_features` tests catch a missing runtime piece.
+
 ### Installing libtcc system-wide (optional)
 
 `Makefile.tcc` can also build and install `libtcc.so` and the tcc headers. This is not needed to use the module.
@@ -184,7 +190,7 @@ The tests (`test_tccjit.py`) can be run from any directory and cover:
 
 - The fast path: filling buffers, empty or read-only buffers, and full `size_t` return values.
 - Symbol lookup, `ctypes` structure round-trips, and Python callbacks passed as arguments or registered as symbols.
-- Linking the `libtcc1` runtime and the `logging` bridge.
+- The `libtcc1` runtime (`long double`, atomics, bit builtins, `alloca`, `va_arg`) and the `logging` bridge.
 - Compilation errors, warnings and invalid options.
 - Lifecycle: use after `close()`, double `relocate()`, and functions outliving their JIT.
 
@@ -319,6 +325,7 @@ The instance is a context manager (`with`) that calls `close()` on exit.
 - **The `enable_logging()` logger is module-global**, because the C functions receive no context: the last call selects the logger for every instance.
 - **`ctypes` functions release the GIL**, but callbacks into Python take it again. `fast_build()` releases the GIL for the whole call.
 - **Unoptimized code**: tcc generates code comparable to `gcc -O0`.
+- **No `__sync_*` builtins**: TinyCC does not implement them; use `<stdatomic.h>` instead.
 - **Linux only** in the current build. `Makefile.tcc` has untested initial support for macOS.
 
 ## Repository layout

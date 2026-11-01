@@ -95,7 +95,9 @@ Hay varias situaciones que en libtcc terminan en *segfault* o en `exit()`. El wr
 
 ### Runtime `libtcc1`
 
-Algunas operaciones no tienen instrucción directa en todas las arquitecturas: conversiones de `long double`, divisiones de 64 bits en 32 bits, `alloca`… tcc las traduce a llamadas a funciones de `libtcc1.a`. Con `-nostdlib`, tcc **no** enlaza ese runtime por su cuenta. Por eso `TccJIT` acepta el parámetro `runtime=` y añade el archivo en `relocate()`, justo después de compilar, que es cuando el enlazador sabe qué símbolos faltan.
+Algunas funcionalidades no se generan como instrucciones en línea: conversiones de `long double`, divisiones de 64 bits en 32 bits, `alloca`, `va_arg` en x86_64, atómicos de C11 (`<stdatomic.h>`) y builtins de bits como `__builtin_popcount` o `__builtin_clz`. tcc las traduce a llamadas a funciones de `libtcc1.a`. Con `-nostdlib`, tcc **no** enlaza ese runtime por su cuenta. Por eso `TccJIT` acepta el parámetro `runtime=` y añade el archivo en `relocate()`, justo después de compilar, que es cuando el enlazador sabe qué símbolos faltan.
+
+El runtime necesita además algunas funciones de libc (`memcpy`, `memset`, `memmove`, `memcmp`, `abort`) que con `-nostdlib` no existen. `TccJIT` las registra como símbolos automáticamente.
 
 ## Posibles usos
 
@@ -162,6 +164,10 @@ Para limpiar:
 make clean
 ```
 
+### Actualizar TinyCC
+
+`tinycc/` es una copia sin modificar de upstream; para actualizarlo, sustituye el directorio y recompila con `make clean && make && make test`. La API pública (`libtcc.h`) es muy estable, pero upstream reorganiza a veces el runtime: compara las listas `OBJ-<arquitectura>` de `tinycc/lib/Makefile` con `RT_COMMON` / `RT_ARCH-<arquitectura>` de `Makefile.tcc` y mantenlas sincronizadas. Los tests `test_runtime_features` detectan si falta alguna pieza del runtime.
+
 ### Instalar libtcc en el sistema (opcional)
 
 `Makefile.tcc` también puede construir e instalar `libtcc.so` y las cabeceras de tcc. No hace falta para usar el módulo.
@@ -184,7 +190,7 @@ Los tests (`test_tccjit.py`) se pueden ejecutar desde cualquier directorio y cub
 
 - El camino rápido: relleno de buffers, buffers vacíos o de solo lectura y valores de retorno `size_t` completos.
 - Búsqueda de símbolos, estructuras `ctypes` de ida y vuelta, y callbacks de Python pasados como argumento o registrados como símbolos.
-- El enlazado del runtime `libtcc1` y el puente de `logging`.
+- El runtime `libtcc1` (`long double`, atómicos, builtins de bits, `alloca`, `va_arg`) y el puente de `logging`.
 - Errores de compilación, warnings y opciones inválidas.
 - Ciclo de vida: uso tras `close()`, doble `relocate()` y funciones que sobreviven a su JIT.
 
@@ -319,6 +325,7 @@ Se puede usar como gestor de contexto (`with`), que llama a `close()` al salir.
 - **El logger de `enable_logging()` es global al módulo**, porque las funciones C no reciben contexto: la última llamada decide el logger de todas las instancias.
 - **Las funciones `ctypes` liberan el GIL**, pero los callbacks a Python lo vuelven a tomar. `fast_build()` libera el GIL durante toda la llamada.
 - **Código sin optimizar**: tcc genera código comparable a `gcc -O0`.
+- **Sin builtins `__sync_*`**: TinyCC no los implementa; usa `<stdatomic.h>` en su lugar.
 - **Solo Linux** en el build actual. `Makefile.tcc` tiene soporte inicial para macOS sin probar.
 
 ## Estructura del repositorio

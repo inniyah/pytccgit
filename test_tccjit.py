@@ -164,6 +164,33 @@ def test_runtime_helpers_are_linked(jit):
     assert jit.func("f", c.c_ulonglong, c.c_longdouble)(1e18) == 10**18
 
 
+@pytest.mark.parametrize("src", [
+    # <stdatomic.h> -> __atomic_* helpers (atomic.S / stdatomic.c)
+    b"""#include <stdatomic.h>
+        int f(void) { static _Atomic int x = 40; atomic_fetch_add(&x, 2); return atomic_load(&x); }""",
+    b"""#include <stdatomic.h>
+        #include <stdint.h>
+        int f(void) { _Atomic uint64_t v = 5; uint64_t e = 5;
+                      return atomic_compare_exchange_strong(&v, &e, 42) ? (int)v : -1; }""",
+    # __builtin_* bit helpers (builtin.c)
+    b"int f(void) { return __builtin_clz(1u) + __builtin_popcount(0xFFu) + 3; }",
+    # alloca (alloca.S)
+    b"""#include <alloca.h>
+        int f(void) { volatile char *p = alloca(42); int s = 0;
+                      for (int i = 0; i < 42; ++i) { p[i] = 1; s += p[i]; } return s; }""",
+    # va_arg (va_list.c on x86_64, which references abort())
+    b"""#include <stdarg.h>
+        static int sum(int n, ...) { va_list ap; va_start(ap, n); int s = 0;
+                                     while (n--) s += va_arg(ap, int); va_end(ap); return s; }
+        int f(void) { return sum(3, 40, 1, 1); }""",
+], ids=["atomic_int", "atomic_cas_u64", "bit_builtins", "alloca", "va_arg"])
+def test_runtime_features(src):
+    j = make_jit()
+    j.compile_string(src)
+    j.relocate()
+    assert j.func("f", c.c_int)() == 42
+
+
 # ---- logging ------------------------------------------------------------------------
 
 def test_logging_bridge(caplog):

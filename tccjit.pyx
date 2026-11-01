@@ -21,6 +21,7 @@ it); do not call close() while they are still in use.
 
 from libc.stdint cimport uint8_t, uint32_t, uintptr_t
 from libc.string cimport memcpy, memset, memmove, memcmp, strlen
+from libc.stdlib cimport abort
 from cpython.bytes cimport PyBytes_FromStringAndSize
 
 import ctypes
@@ -194,11 +195,13 @@ cdef class TccJIT:
         for p in sysinclude_dirs:
             self.add_sysinclude_path(p)
 
-        # libc helpers the compiler may emit implicitly
+        # libc functions that compiled code or the libtcc1 runtime may reference
+        # implicitly (e.g. va_arg on x86_64 calls abort()); needed with -nostdlib.
         tcc_add_symbol(self.S, b"memcpy",  <void*>memcpy)
         tcc_add_symbol(self.S, b"memset",  <void*>memset)
         tcc_add_symbol(self.S, b"memmove", <void*>memmove)
         tcc_add_symbol(self.S, b"memcmp",  <void*>memcmp)
+        tcc_add_symbol(self.S, b"abort",   <void*>abort)
         # If anything above raises, __dealloc__ still frees self.S.
 
     def __dealloc__(self):
